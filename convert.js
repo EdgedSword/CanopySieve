@@ -68,15 +68,36 @@ const VOLATILE_PATTERNS = [
   /version:/i,
 ];
 
+// Only these header fields matter for licensing. Everything else in a list's comment
+// block (section notes, maintainer chatter, platform hints) changes often and is not
+// a license change, so it is ignored.
+const LICENSE_KEY_PATTERN = /^[!#]\s*(title|licen[cs]e|copyright|terms)\b/i;
+const LICENSE_SCAN_LINES = 200;
+
 function extractLicenseHeader(text) {
   const lines = [];
-  for (const rawLine of text.split('\n')) {
+  for (const rawLine of text.split('\n').slice(0, LICENSE_SCAN_LINES)) {
     const line = rawLine.trim();
-    if (!line.startsWith('!')) break;
+    if (!LICENSE_KEY_PATTERN.test(line)) continue;
     if (VOLATILE_PATTERNS.some(p => p.test(line))) continue;
     lines.push(line);
   }
   return lines.join('\n');
+}
+
+// Older licenses.json entries stored the whole comment block. Reduce them to the same
+// key lines so the switch to key-only comparison doesn't flag every list.
+function normalizeSavedHeader(header) {
+  return extractLicenseHeader(header ?? '');
+}
+
+// Line-level diff for the warning: shows only what was removed (-) and added (+).
+function diffLines(prev, curr) {
+  const prevLines = prev ? prev.split('\n') : [];
+  const currLines = curr ? curr.split('\n') : [];
+  const removed = prevLines.filter(l => !currLines.includes(l)).map(l => `- ${l}`);
+  const added = currLines.filter(l => !prevLines.includes(l)).map(l => `+ ${l}`);
+  return [...removed, ...added];
 }
 
 function hashString(str) {
@@ -282,10 +303,10 @@ async function main() {
       const hash = hashString(header);
       currentLicenses[list.name] = { hash, header };
 
-      if (savedLicenses[list.name]) {
-        if (savedLicenses[list.name].hash !== hash) {
-          licenseChanges.push(list.name);
-        }
+      const savedHeader = normalizeSavedHeader(savedLicenses[list.name]?.header);
+      // A list with no saved key lines yet just records a baseline instead of flagging.
+      if (savedHeader && savedHeader !== header) {
+        licenseChanges.push(list.name);
       }
 
       const { networkRules, cssRules, parsed, skipped } = parseList(text);
@@ -302,12 +323,9 @@ async function main() {
     console.log(`${RED}${BOLD}⚠ LICENSE HEADER CHANGED — review before committing:${RESET}`);
     for (const name of licenseChanges) {
       console.log(`${RED}  • ${name}${RESET}`);
-      const prev = savedLicenses[name]?.header ?? '(no previous record)';
+      const prev = normalizeSavedHeader(savedLicenses[name]?.header);
       const curr = currentLicenses[name]?.header ?? '';
-      console.log(`${RED}    Previous:${RESET}`);
-      prev.split('\n').slice(0, 8).forEach(l => console.log(`${RED}      ${l}${RESET}`));
-      console.log(`${RED}    Current:${RESET}`);
-      curr.split('\n').slice(0, 8).forEach(l => console.log(`${RED}      ${l}${RESET}`));
+      diffLines(prev, curr).forEach(l => console.log(`${RED}      ${l}${RESET}`));
     }
     console.log('');
   }
@@ -329,10 +347,12 @@ async function main() {
     process.exit(1);
   }
 
-  // Save updated license hashes only if no changes flagged (so unreviewed changes stay flagged next run)
+  // Save updated license hashes only if no changes flagged (so unreviewed changes stay flagged next run),
+  // unless the user has reviewed them and passed --accept-licenses.
+  const acceptLicenses = process.argv.includes('--accept-licenses');
   const toSave = { ...savedLicenses };
   for (const [name, data] of Object.entries(currentLicenses)) {
-    if (!licenseChanges.includes(name)) {
+    if (acceptLicenses || !licenseChanges.includes(name)) {
       toSave[name] = data;
     }
   }
@@ -374,6 +394,7 @@ async function main() {
   console.log(`\nOutput: ${EXTENSION_1.output}, ${EXTENSION_2.output}, ${EXTENSION_3.output}, and ${EXTENSION_4.output} written successfully.`);
   if (licenseChanges.length > 0) {
     console.log(`\n${RED}${BOLD}⚠ Review license changes above before running git commit.${RESET}`);
+    console.log(`${RED}  Once reviewed and accepted, run: node convert.js --accept-licenses${RESET}`);
   }
   console.log('\nNext step: git add blocklist.json blocklist-annoyances.json blocklist-security.json blocklist-social.json licenses.json && git commit -m "Update blocklist" && git push\n');
 }
